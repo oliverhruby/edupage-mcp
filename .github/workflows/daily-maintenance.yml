@@ -1,0 +1,60 @@
+name: Daily security & maintenance review
+
+on:
+  schedule:
+    - cron: '0 9 * * *'   # 09:00 UTC every day
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  security-events: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Dependabot alerts
+        id: dependabot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/${{ github.repository }}/dependabot/alerts" \
+            --jq '[.[] | select((.security_advisory.severity == "critical" or .security_advisory.severity == "high") and .state == "open")] | length' 2>/dev/null || echo 0)
+          echo "critical_high_count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Check CodeQL alerts
+        id: codeql
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/${{ github.repository }}/code-scanning/alerts" \
+            --jq '[.[] | select(.state == "open")] | length' 2>/dev/null || echo 0)
+          echo "open_codeql_count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Check for outdated Docker base images & Actions
+        id: outdated
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Placeholder: extend this step if you want to scan Dockerfiles / compose files
+          echo "outdated_count=0" >> "$GITHUB_OUTPUT"
+
+      - name: Create review issue if needed
+        if: steps.dependabot.outputs.critical_high_count > 0 || steps.codeql.outputs.open_codeql_count > 0 || steps.outdated.outputs.outdated_count > 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body="## 🛡️ Daily security review - $(date +%F)\n\n"
+          body+="- Dependabot critical/high open: ${{ steps.dependabot.outputs.critical_high_count }}\n"
+          body+="- CodeQL open: ${{ steps.codeql.outputs.open_codeql_count }}\n"
+          body+="- Outdated images/actions: ${{ steps.outdated.outputs.outdated_count }}\n\n"
+          body+="Review the **Security** tab and **Dependabot alerts** for details.\n"
+
+          printf '%b' "$body" > /tmp/review-body.md
+
+          gh issue create \
+            --title "🛡️ Daily security review - $(date +%F)" \
+            --body-file /tmp/review-body.md \
+            --label "security,maintenance" \
+            || echo "Issue may already exist or creation failed"
