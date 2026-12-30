@@ -2206,10 +2206,16 @@ def _meals_payload(client, d, sub):
                     meals_data["breakfast"] = extra.get("breakfast")
                 if not meals_data["dinner"]:
                     meals_data["dinner"] = extra.get("dinner")
-                break
+                if meals_data["breakfast"] and meals_data["dinner"]:
+                    break
         return meals_data
 
-    # Path 2: personal endpoint unavailable — try the public widget for all slots.
+    # Path 2: personal endpoint unavailable — merge both fallbacks slot by
+    # slot (earlier source wins). A source can answer with a dict whose slots
+    # are all None (e.g. the canteen widget is on the page but publishes no
+    # menu for this date); that must not block the other fallback, and a
+    # source publishing only some slots must not hide the rest.
+    merged = dict(_none)
     for fetch in (_fetch_canteen_menu, _fetch_novylistok):
         try:
             extra = fetch(client, d)
@@ -2217,9 +2223,12 @@ def _meals_payload(client, d, sub):
             extra = None
         if extra is None:
             continue
-        return {k: extra.get(k) for k in _ALL_MEAL_SLOTS}
-
-    return _none
+        for slot in _ALL_MEAL_SLOTS:
+            if merged[slot] is None:
+                merged[slot] = extra.get(slot)
+        if all(merged[slot] is not None for slot in _ALL_MEAL_SLOTS):
+            break
+    return merged
 
 
 @_tool
