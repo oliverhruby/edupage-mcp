@@ -21,6 +21,7 @@ import pytest
 
 import edupage_mcp as m
 from edupage_api import exceptions as edupage_exceptions
+from edupage_api.parent import SchoolChild
 from edupage_api.people import EduStudent, Gender
 
 SUB = "testschool"
@@ -49,13 +50,17 @@ class RaisingClient:
         self.is_logged_in = True
         self.subdomain = SUB
         self.timetable_raises = timetable_raises
-        self.calls = {"switch_to_child": 0, "switch_to_parent": 0}
+        self.selected_child = SchoolChild(999999, "Selected Child", SUB)
+        self.switch_targets = []
+        self.calls = {"switch_to_child": 0, "get_selected_child": 0}
 
-    def switch_to_child(self, *a, **k):
+    def switch_to_child(self, child, *a, **k):
         self.calls["switch_to_child"] += 1
+        self.switch_targets.append(child)
 
-    def switch_to_parent(self, *a, **k):
-        self.calls["switch_to_parent"] += 1
+    def get_selected_child(self):
+        self.calls["get_selected_child"] += 1
+        return self.selected_child
 
     def get_timetable(self, target, d):
         if self.timetable_raises:
@@ -131,12 +136,14 @@ def test_parent_timetable_prefers_the_by_object_path_over_switching(client):
     client.timetable_raises = False
     assert m._get_student_timetable(client, SUB, STUDENT, D) == []
     assert client.calls["switch_to_child"] == 0
-    assert client.calls["switch_to_parent"] == 0
+    assert client.calls["get_selected_child"] == 0
 
 
 def test_parent_timetable_falls_back_to_switching_when_lookup_raises(client):
     """...and when it raises, the guarded last-resort switch path runs and
-    still restores the session, even though get_my_timetable keeps raising."""
+    restores the previously selected child via switch_to_child() (0.15.0
+    removed switch_to_parent()), even though get_my_timetable keeps raising."""
     assert m._get_student_timetable(client, SUB, STUDENT, D) == []
-    assert client.calls["switch_to_child"] == 1
-    assert client.calls["switch_to_parent"] == 1
+    assert client.calls["switch_to_child"] == 2
+    assert client.switch_targets == [STUDENT.person_id, client.selected_child]
+    assert client.calls["get_selected_child"] == 1

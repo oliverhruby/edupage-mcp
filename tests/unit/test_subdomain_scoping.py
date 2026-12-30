@@ -9,6 +9,8 @@ subdomain treated as a legitimate target.
 Run with:  python -m pytest tests/unit -q
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 import edupage_mcp as m
@@ -48,7 +50,8 @@ class _FakeEdupage:
     def __init__(self):
         self.calls = []
         self.last_login = None
-        self.discovered_subdomains = []
+        self.school_accounts = []
+        self.user_id = "Student123"
 
     def login(self, user, pwd, subdomain):
         self.calls.append((user, pwd, subdomain))
@@ -60,11 +63,11 @@ class _FakeEdupage:
         self.last_login = "auto"
         return None
 
-    def get_subdomains(self):
-        return list(self.discovered_subdomains)
+    def get_school_accounts(self):
+        return list(self.school_accounts)
 
     def get_user_id(self):
-        return "Student123"
+        return self.user_id
 
 
 def test_unconfigured_subdomain_is_never_a_login_prompt(monkeypatch):
@@ -161,7 +164,12 @@ def test_get_subdomains_never_lists_or_reports_out_of_scope(monkeypatch):
     schools beyond the allowlist from every output section."""
     _set_scope(monkeypatch, "schoola")
     fake = _FakeEdupage()
-    fake.discovered_subdomains = ["schoola", "schoolb"]  # portal claims schoolb too
+    # Upstream 0.15.0: get_school_accounts() reports both schools; the allowlist
+    # must still hide the out-of-scope one from every output section.
+    fake.school_accounts = [
+        SimpleNamespace(subdomain="schoola", is_current=True, children=[], rid="a"),
+        SimpleNamespace(subdomain="schoolb", is_current=False, children=[], rid="b"),
+    ]
     m._clients["schoola"] = fake
     m._clients["schoolb"] = fake  # stale out-of-scope session
     m._roles["schoola"] = "parent"
@@ -171,6 +179,45 @@ def test_get_subdomains_never_lists_or_reports_out_of_scope(monkeypatch):
     assert out["subdomains"] == ["schoola"]
     school_subs = [s["subdomain"] for s in out["schools"]]
     assert school_subs == ["schoola"]
+
+
+def test_get_subdomains_uses_get_school_accounts_and_keeps_scoping(monkeypatch):
+    """get_subdomains discovers parent schools via get_school_accounts() and
+    filters them through the EDUPAGE_SUBDOMAINS allowlist without patching
+    _require_client."""
+    _set_scope(monkeypatch, "schoola")
+    fake = _FakeEdupage()
+    fake.user_id = "Rodic123"
+    fake.school_accounts = [
+        SimpleNamespace(subdomain="schoola", is_current=True, children=[], rid="a"),
+        SimpleNamespace(subdomain="schoolb", is_current=False, children=[], rid="b"),
+    ]
+    m._clients["schoola"] = fake
+    m._roles["schoola"] = "parent"
+    m._active_subdomain = "schoola"
+
+    out = m.get_subdomains()
+    assert not out.get("isError"), out
+    assert out["subdomains"] == ["schoola"]
+    assert out["schools"][0]["user_id"] == "Rodic123"
+
+
+def test_get_subdomains_falls_back_when_get_school_accounts_fails(monkeypatch):
+    """A failing get_school_accounts() degrades to the configured/session
+    subdomains rather than erroring the whole tool."""
+    _set_scope(monkeypatch, "schoola, schoolb")
+    fake = _FakeEdupage()
+
+    def boom():
+        raise RuntimeError("profile page unavailable")
+
+    fake.get_school_accounts = boom
+    m._clients["schoola"] = fake
+    m._roles["schoola"] = "parent"
+    m._active_subdomain = "schoola"
+
+    out = m.get_subdomains()
+    assert out["subdomains"] == ["schoola", "schoolb"]
 
 
 def test_get_subdomains_hides_out_of_scope_failures(monkeypatch):
@@ -221,3 +268,52 @@ def test_login_auto_refuses_out_of_scope_discovered_school(monkeypatch):
     assert out.get("isError") is True
     assert "not configured in EDUPAGE_SUBDOMAINS" in out["content"][0]["text"]
     assert "schoolb" not in m._clients
+
+
+# -- edupage-api 0.15.0 removed Edupage.switch_to_parent(): restoring a parent
+# session now re-logs in via _relogin_subdomain (env credentials + subdomain).
+
+
+def test_switch_to_parent_restores_via_relogin(monkeypatch):
+    _set_scope(monkeypatch, "schoola")
+    monkeypatch.setattr(m, "EDUPAGE_USERNAME", "user")
+    monkeypatch.setattr(m, "EDUPAGE_PASSWORD", "pass")
+    old = _FakeEdupage()
+    old.user_id = "Student123"
+    fresh = _FakeEdupage()
+    fresh.user_id = "Rodic123"
+    tf = object()
+
+    def fake_login(u, p, sub):
+        fresh.calls.append((u, p, sub))
+        return tf
+
+    fresh.login = fake_login
+    monkeypatch.setattr(m, "Edupage", lambda: fresh)
+    m._clients["schoola"] = old
+    m._roles["schoola"] = "parent"
+    m._active_subdomain = "schoola"
+
+    out = m.switch_to_parent()
+    assert not out.get("isError"), out
+    assert out == {"switched_to_parent": True, "user_id": "Rodic123"}
+    assert m._clients["schoola"] is fresh
+    assert m._two_factor["schoola"] is tf
+    assert m._roles["schoola"] == "parent"
+    assert fresh.calls == [("user", "pass", "schoola")]
+
+
+def test_switch_to_parent_without_env_creds_gives_clear_error(monkeypatch):
+    _set_scope(monkeypatch, "schoola")
+    monkeypatch.setattr(m, "EDUPAGE_USERNAME", "")
+    monkeypatch.setattr(m, "EDUPAGE_PASSWORD", "")
+    client = _FakeEdupage()
+    m._clients["schoola"] = client
+    m._active_subdomain = "schoola"
+
+    out = m.switch_to_parent()
+    assert out.get("isError") is True
+    msg = out["content"][0]["text"]
+    assert "EDUPAGE_USERNAME" in msg and "EDUPAGE_PASSWORD" in msg
+    assert "0.15.0" in msg and "switch_to_parent" in msg
+    assert m._clients["schoola"] is client  # old session untouched

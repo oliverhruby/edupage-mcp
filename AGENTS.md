@@ -16,8 +16,14 @@ process, CI/CD workflow reference, Conventional Commits — lives in
 
 2. **`mcp<2` is an API-compat pin, not a security pin.** `mcp` 2.x renamed
    `FastMCP` → `MCPServer` and broke the v1 API. Keep the pin and the
-   `ignore: mcp >=2.0.0` block in `.github/dependabot.yml`. `edupage-api` may
-   rise freely.
+   `ignore: mcp >=2.0.0` block in `.github/dependabot.yml`. `edupage-api` has a
+   `>=0.15.0` floor (not an upper bound): 0.15.0 removed `get_subdomains()` and
+   `switch_to_parent()`, replacing parent subdomain discovery with
+   `get_school_accounts()` and removing the old "parent without a child" state
+   (restore a parent session by re-logging in, or by switching back to
+   `get_selected_child()`). Later upstream releases may rise freely; CI's
+   `coverage-drift` check fails on both new uncovered methods and removed
+   methods still called here.
 
 3. **Tool surface is a designed constraint.** Prefer a small toolset with a
    discriminating `param=` (the consolidated `login` / `get_timeline` /

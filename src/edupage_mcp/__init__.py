@@ -1113,12 +1113,10 @@ def _get_student_timetable(client, sub, student, d):
 
     if is_parent:
         # Preferred path: query the child's timetable directly with a concrete
-        # EduStudent. switch_to_child + get_my_timetable does work upstream
-        # since edupage-api 0.12.6 (switch_to_child records the selection,
-        # switch_to_parent clears it, get_my_timetable serves the selected
-        # child), but a failing switch_to_parent still leaves the shared
-        # session stuck in child mode -- corrupting every later call. Avoid
-        # switching entirely.
+        # EduStudent. edupage-api 0.15.0 removed switch_to_parent() and always
+        # keeps one child selected on a parent session, so switching sessions
+        # must never be left dangling: avoid switching when the direct lookup
+        # works, and otherwise always restore the selected child in `finally`.
         real = _resolve_edustudent(client, sid)
         if real is not None:
             try:
@@ -1128,6 +1126,11 @@ def _get_student_timetable(client, sub, student, d):
                 pass  # degrade to the guarded switch path below
         # Last-resort switch path (a few schools require a child session). Never
         # hand an untyped object to upstream and always restore the session.
+        saved = None
+        try:
+            saved = client.get_selected_child()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             client.switch_to_child(sid)
             tt = client.get_my_timetable(d)
@@ -1141,10 +1144,26 @@ def _get_student_timetable(client, sub, student, d):
                     return []
             return []
         finally:
-            try:
-                client.switch_to_parent()
-            except Exception:
-                pass
+            # 0.15.0 has no parent-without-child state: restoring means
+            # switching back to the originally selected child (or re-logging
+            # in when the selection is unknown / switch-back fails).
+            restored = False
+            if saved is not None:
+                if saved.person_id == int(sid):
+                    restored = True
+                else:
+                    try:
+                        client.switch_to_child(saved)
+                        restored = True
+                    except Exception:  # noqa: BLE001
+                        pass
+            if not restored:
+                restored = _relogin_subdomain(sub)
+            if not restored:
+                raise RuntimeError(
+                    f"Could not restore the parent session for '{sub}' after a "
+                    "child timetable switch; call `switch_to_parent` to re-login."
+                )
     elif role == "teacher":
         target_student = student
         if isinstance(target_student, EduStudentSkeleton):
@@ -2887,7 +2906,7 @@ def get_subdomains() -> dict:
         dict with:
         - `subdomains`: list of school subdomains available to the account.
           For a logged-in **parent** account this is live-discovered (via
-          `edupage-api`'s `get_subdomains`, read from the profile page) and
+          `edupage-api`'s `get_school_accounts`, read from the account page) and
           includes schools with no session yet; it is limited to
           `EDUPAGE_SUBDOMAINS` when that is set (allowlist), otherwise every
           accessible school is listed. For student/teacher accounts or when
@@ -2932,7 +2951,9 @@ def get_subdomains() -> dict:
         accessible = None
         if access_sub and _roles.get(access_sub) == "parent":
             try:
-                found = _require_client(access_sub).get_subdomains()
+                # edupage-api 0.15.0 replaced get_subdomains() with
+                # get_school_accounts() (SchoolAccount.subdomain).
+                found = [a.subdomain for a in _require_client(access_sub).get_school_accounts()]
                 accessible = [s for s in found if (not allowed) or s in allowed]
             except Exception:  # noqa: BLE001
                 accessible = None
@@ -3038,8 +3059,8 @@ def _visible_students(client, subdomain=None):
 
 @_tool
 def switch_to_parent(subdomain: Optional[str] = None) -> dict:
-    """Switch the session back to the parent account (parent accounts only).
-    Writes: changes which account subsequent tools operate as.
+    """Restore the parent account's session (parent accounts only). Writes:
+    re-logs in with the configured credentials and replaces that school's client.
 
     Args:
         subdomain: School whose session to restore (defaults to the active).
@@ -3050,11 +3071,21 @@ def switch_to_parent(subdomain: Optional[str] = None) -> dict:
     Notes:
         - Pair with `switch_to_student`; only relevant after a parent session
           was switched to a child.
+        - `edupage-api` 0.15.0 removed `Edupage.switch_to_parent()` (parent
+          accounts always have a child selected), so restoring the parent
+          session re-logs in and requires `EDUPAGE_USERNAME` and
+          `EDUPAGE_PASSWORD` plus a configured subdomain.
     """
     def go():
-        client = _require_client(subdomain)
-        client.switch_to_parent()
-        return {"switched_to_parent": True, "user_id": client.get_user_id()}
+        sub = _resolve_subdomain(subdomain)
+        _require_client(sub)
+        if not _relogin_subdomain(sub):
+            raise RuntimeError(
+                "edupage-api 0.15.0 removed Edupage.switch_to_parent(); restoring "
+                "the parent session requires EDUPAGE_USERNAME and "
+                "EDUPAGE_PASSWORD (and a configured subdomain)."
+            )
+        return {"switched_to_parent": True, "user_id": _require_client(sub).get_user_id()}
 
     return _run(go, "switch_to_parent")
 

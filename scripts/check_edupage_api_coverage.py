@@ -90,11 +90,12 @@ def load_ignored_methods():
 
 def main():
     upstream = get_upstream_public_methods()
-    covered = get_called_client_methods()
+    called = get_called_client_methods()
     ignored, extra_covered = load_ignored_methods()
-    covered |= extra_covered
+    covered = called | extra_covered
 
     covered_upstream = covered & upstream
+    removed = sorted(called - extra_covered - upstream)
     unknown_ignored = sorted(set(ignored) - upstream)
     overlapping = sorted(set(ignored) & covered_upstream)
     uncovered = sorted(upstream - covered_upstream - set(ignored))
@@ -103,6 +104,12 @@ def main():
     print(f"Covered upstream methods: {len(covered_upstream)}")
     print(f"Ignored by manifest: {len(ignored)}")
     print(f"Uncovered methods: {len(uncovered)}")
+    print(f"Removed called methods: {len(removed)}")
+
+    if removed:
+        print("\nERROR: methods called on Edupage were removed upstream:")
+        for name in removed:
+            print(f"- {name}")
 
     if unknown_ignored:
         print("\nERROR: ignored methods not present upstream anymore:")
@@ -119,7 +126,7 @@ def main():
         for name in uncovered:
             print(f"- {name}")
 
-    if unknown_ignored or overlapping or uncovered:
+    if removed or unknown_ignored or overlapping or uncovered:
         return 1
 
     print("\nOK: all upstream methods are covered or intentionally ignored.")

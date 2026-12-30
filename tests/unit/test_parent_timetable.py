@@ -3,7 +3,9 @@
 These run with NO network. They validate the wrapper logic that previously hit
 upstream defects every release:
 
-- A failing `switch_to_parent()` left the shared session stuck in child mode.
+- edupage-api 0.15.0 removed `switch_to_parent()`, so a child-session switch
+  must restore the previously selected child itself (or re-login) and never
+  leave the shared client stuck in child mode.
   (The accompanying IndexError inside `__get_date_plan` was fixed upstream in
   edupage-api 0.12.6, but the stuck-session half is still real.)
 - The old fallback then handed a `SimpleNamespace`/`EduStudentSkeleton` to
@@ -24,6 +26,7 @@ from types import SimpleNamespace
 import pytest
 
 import edupage_mcp as m
+from edupage_api.parent import SchoolChild
 from edupage_api.people import EduStudent, Gender
 from edupage_api.timetables import Timetable
 
@@ -48,8 +51,10 @@ class FakeClient:
         self.is_logged_in = True
         self._children = list(children)
         self.last_target_type = None
+        self.selected_child = None
+        self.switch_targets = []
         self.calls = {"get_timetable": 0, "switch_to_child": 0,
-                      "switch_to_parent": 0, "get_my_timetable": 0}
+                      "get_selected_child": 0, "get_my_timetable": 0}
 
     def get_students(self):
         return list(self._children)
@@ -66,12 +71,20 @@ class FakeClient:
         )
         return Timetable([lesson])
 
-    def switch_to_child(self, child):  # pragma: no cover - must never be called
-        self.calls["switch_to_child"] += 1
-        return "OK"
+    def get_selected_child(self):
+        self.calls["get_selected_child"] += 1
+        return self.selected_child
 
-    def switch_to_parent(self):  # pragma: no cover - must never be called
-        self.calls["switch_to_parent"] += 1
+    def switch_to_child(self, child):  # pragma: no cover - preferred path never switches
+        self.calls["switch_to_child"] += 1
+        self.switch_targets.append(child)
+        if isinstance(child, SchoolChild):
+            self.selected_child = child
+        else:
+            self.selected_child = next(
+                (c for c in self._children if c.person_id == child), self.selected_child
+            )
+        return "OK"
 
     def get_my_timetable(self, d):  # pragma: no cover - must never be called
         self.calls["get_my_timetable"] += 1
@@ -151,8 +164,8 @@ def test_parent_resolves_real_edustudent_without_switching(client):
     assert len(lessons) == 1
     assert client.last_target_type == "EduStudent", "upstream get_timetable needs a concrete EduStudent"
     assert client.calls["switch_to_child"] == 0
+    assert client.calls["get_selected_child"] == 0
     assert client.calls["get_my_timetable"] == 0
-    assert client.calls["switch_to_parent"] == 0
     assert client.calls["get_timetable"] == 1
 
 
@@ -257,3 +270,61 @@ def test_get_day_summary_scans_only_configured_subdomains(client, monkeypatch):
     assert res.get("mode") == "discovery"
     results = res.get("results") or []
     assert [s["subdomain"] for s in results] == [SUB]
+
+
+# -- Last-resort child-switch path under edupage-api 0.15.0 (no switch_to_parent)
+
+
+def _last_resort_client(client, monkeypatch):
+    """Force both get_timetable paths to fail so the last-resort switch runs."""
+    def boom(*a, **k):
+        raise RuntimeError("timetable unavailable")
+
+    monkeypatch.setattr(client, "get_timetable", boom)
+
+
+def test_last_resort_switch_restores_previously_selected_child(client, monkeypatch):
+    """With switch_to_parent() gone, the original selected child is captured via
+    get_selected_child() and switched back to in `finally`."""
+    _last_resort_client(client, monkeypatch)
+    saved = SchoolChild(person_id=222334, name="Boris Šikovný", subdomain=SUB)
+    client.selected_child = saved
+    lesson = SimpleNamespace(
+        period=1, subject=SimpleNamespace(name="Test"),
+        teachers=[], classrooms=[], groups=[],
+    )
+    monkeypatch.setattr(client, "get_my_timetable", lambda d: Timetable([lesson]))
+
+    lessons = m._get_student_timetable(client, SUB, VIKTOR, D)
+    assert len(lessons) == 1
+    assert client.calls["get_selected_child"] == 1
+    assert client.switch_targets == [111223, saved]
+    assert client.selected_child is saved
+
+
+def test_last_resort_switch_relogs_in_when_selection_unknown(client, monkeypatch):
+    """When get_selected_child() returns None, a fresh parent login restores the
+    session instead of leaving the shared client in child mode."""
+    _last_resort_client(client, monkeypatch)
+    monkeypatch.setattr(client, "get_my_timetable", lambda d: None)
+    relogins = []
+    monkeypatch.setattr(m, "_relogin_subdomain", lambda sub: relogins.append(sub) or True)
+
+    assert m._get_student_timetable(client, SUB, VIKTOR, D) == []
+    assert relogins == [SUB]
+    assert client.switch_targets == [111223]
+
+
+def test_last_resort_switch_errors_when_restore_impossible(client, monkeypatch):
+    """If neither the saved child nor a re-login can restore the session, raise
+    loudly rather than silently leaving a child session behind."""
+    _last_resort_client(client, monkeypatch)
+    lesson = SimpleNamespace(
+        period=1, subject=SimpleNamespace(name="Test"),
+        teachers=[], classrooms=[], groups=[],
+    )
+    monkeypatch.setattr(client, "get_my_timetable", lambda d: Timetable([lesson]))
+    monkeypatch.setattr(m, "_relogin_subdomain", lambda sub: False)
+
+    with pytest.raises(RuntimeError, match="Could not restore the parent session"):
+        m._get_student_timetable(client, SUB, VIKTOR, D)
