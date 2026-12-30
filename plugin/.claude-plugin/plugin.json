@@ -19,6 +19,9 @@
     "homework",
     "skills"
   ],
+  "network": {
+    "hosts": ["*.edupage.org"]
+  },
   "mcpServers": {
     "edupage": {
       "command": "uvx",

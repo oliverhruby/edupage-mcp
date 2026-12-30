@@ -71,6 +71,32 @@ So the marketplace uses a relative-path source instead. When an
 Relative-path sources also avoid the `mode: link` problem: link mode is
 **refused on Windows**, and this repo is developed on Windows.
 
+## Claude plugins vs desktop extensions
+
+The word "plugin" means different things in different Claude apps, and
+"extension" is a third, separate thing:
+
+- **Claude Code plugin** — installed from a marketplace or the CLI into Claude
+  Code (terminal, VS Code/JetBrains extension, and the "Code" tab in Claude
+  Desktop). Settings are shared across those surfaces on the same machine. It
+  supports skills, local stdio MCP servers, and `userConfig` prompts (the
+  password is stored in the platform's secure credential store). This is the
+  [Option A](../README.md#1-install) route.
+- **Account-level "Plugins" page** (`claude.ai/customize/plugins` → Add → Add
+  marketplace `oliverhruby/edupage-mcp`) — for claude.ai chat, Claude Desktop
+  chat, and Cowork. Skills work everywhere. **Chat ignores local MCP servers**
+  (both `command` servers and `.mcpb` bundles); chat only loads hosted remote
+  HTTPS connectors, which this project does not ship. In Cowork, the local MCP
+  server loads only when the session runs **on your computer**, and
+  `${user_config.*}` options with no default are ignored because Cowork does
+  not prompt for values — configure the server via
+  [README §3](../README.md#3-register-with-your-mcp-client) there instead.
+- **Desktop "Extension" (`.mcpb`, formerly `.dxt`)** — a separate single-file
+  local install for Claude Desktop (double-click or drag the file into Desktop).
+  Anthropic's directory no longer accepts MCPB listings; directory
+  distribution uses plugin bundles instead. This repo does not ship a `.mcpb`
+  and you do not need one for EduPage.
+
 ## Install
 
 ### (a) GitHub Copilot CLI / VS Code / the Copilot app — via marketplace
@@ -213,6 +239,15 @@ surface: `plugin/.claude-plugin/plugin.json` declares a `userConfig` block, so
 Claude prompts for the values on enable, stores the password in the platform's
 secure credential store (`sensitive: true`), and substitutes them into the
 server's `env` as `${user_config.*}`.
+
+**Troubleshooting — plugin installed, but EduPage tools fail:** open `/plugin`
+→ **Installed** → **edupage** → **Configure options**, fill in
+`edupage_username`, `edupage_password` (and optional `edupage_subdomains`),
+then run `/reload-plugins`. Configured `userConfig` values override shell
+environment variables, so exporting `EDUPAGE_USERNAME` / `EDUPAGE_PASSWORD`
+has **no effect** with the plugin — this is the #1 reason the plugin looks
+broken. Cowork never prompts for those values, so use the manual MCP config in
+[README §3](../README.md#3-register-with-your-mcp-client) there.
 
 ## Keeping the mirror in sync
 

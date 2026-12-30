@@ -35,11 +35,12 @@ ordering), messages, rosters, parent child-switching and more — including
 - [What it provides](#what-it-provides)
 - [Getting started](#getting-started)
   - [Prerequisites](#prerequisites)
+  - [Which Claude app do I have?](#which-claude-app-do-i-have)
   - [1. Install](#1-install)
   - [2. Configure credentials](#2-configure-credentials)
   - [3. Register with your MCP client](#3-register-with-your-mcp-client)
 - [Prompt examples](#prompt-examples)
-- [Multiple schools (subdomains)](#multiple-schools-subdomains)
+- [Multiple schools & automatic student discovery](#multiple-schools--automatic-student-discovery)
 - [Tool reference](#tool-reference)
 - [Data & safety notes](#data--safety-notes)
 - [Contributing](#contributing)
@@ -147,31 +148,55 @@ A single stdio MCP server exposing **31 tools** (published on PyPI as
 
 ## Getting started
 
-You need an MCP-capable client (opencode, Claude Desktop, Cursor, etc.).
+### Prerequisites
+
+An MCP-capable client (Claude, opencode, Cursor, VS Code, Windsurf, ...) and an
+EduPage account. For `uvx` routes, install
+[`uv`](https://docs.astral.sh/uv/getting-started/installation/) first.
+
+### Which Claude app do I have?
+
+- **Claude Code** (terminal, VS Code, JetBrains, or the "Code" tab in Claude
+  Desktop) → [Option A](#1-install) installs the server plus the
+  `school-day-summary` skill.
+- **Claude Desktop chat / Cowork** → add the marketplace
+  `oliverhruby/edupage-mcp` on the [Plugins page](https://claude.ai/customize/plugins)
+  for the skill. In Cowork on your computer the local MCP server works too, but
+  Cowork doesn't prompt for plugin credential values — use the manual config in
+  [§3](#3-register-with-your-mcp-client). Chat only loads hosted remote MCP
+  connectors, which this project doesn't provide, so chat cannot call the tools.
+- **"Extensions" (`.mcpb`)** are a separate single-file Claude Desktop install;
+  you don't need one for EduPage.
 
 ### 1. Install
 
-If you are using an AI coding client, a simple prompt is often enough to get
-started, for example: "Install the EduPage MCP as described in this GitHub
-repository oliverhruby/edupage-mcp". Most MCP-capable clients can then guide
-you through the available setup options.
+Pick the route for your client — every route runs the same `uvx edupage-mcp-full`
+server. You can also paste this GitHub URL into an AI coding client and ask it
+to install the repo for you.
 
 **Option A — as an agent plugin (recommended: the server *and* the skill in one install)**
 
-For VS Code, GitHub Copilot and Claude Code this repo ships a plugin that
-installs the server together with the `school-day-summary` agent skill:
+For **Claude Code**, one command adds the marketplace and installs the plugin:
 
 ```bash
-copilot plugin marketplace add oliverhruby/edupage-mcp
-copilot plugin install edupage@edupage-plugins
-```
-
-Claude Code reads the same marketplace:
-
-```bash
+claude plugin install edupage --marketplace oliverhruby/edupage-mcp
+# or, in two steps:
 claude plugin marketplace add oliverhruby/edupage-mcp
 claude plugin install edupage@edupage-plugins
 ```
+
+For **GitHub Copilot / VS Code**, direct install:
+
+```bash
+copilot plugin install oliverhruby/edupage-mcp:plugin
+```
+
+**After installing the plugin (Claude Code) — required:** open `/plugin` →
+**Installed** → **edupage** → **Configure options**, fill in `edupage_username`,
+`edupage_password`, and optionally `edupage_subdomains`, then run
+`/reload-plugins`. Plugin values override shell environment variables, so
+exporting `EDUPAGE_USERNAME` / `EDUPAGE_PASSWORD` will **not** work with the
+plugin — this is the #1 reason the plugin looks broken.
 
 opencode, Cursor and Windsurf read Agent Skills but not plugins — for those, and
 for every other install route, see [docs/PLUGINS.md](docs/PLUGINS.md).
@@ -180,9 +205,9 @@ for every other install route, see [docs/PLUGINS.md](docs/PLUGINS.md).
 
 [APM](https://microsoft.github.io/apm/) (Agent Package Manager) is an emerging
 open standard for distributing agent context — think npm for agent skills, MCP
-servers and instructions. This route is **optional**: Option A and every route
-below work exactly as before. If you already use APM (or want to try it), it is
-the only cross-harness one-shot install here.
+servers and instructions. This optional route (declared in `apm.yml`) is the
+only cross-harness one-shot install here; Option A and every route below work as
+before.
 
 1. Install the CLI once. Requirements: `git`, plus `uv` for the server runtime.
    - Windows: `winget install --id Microsoft.APM -e` (or `scoop bucket add apm https://github.com/microsoft/scoop-apm; scoop install apm`)
@@ -223,10 +248,6 @@ running `apm install` — see [2. Configure credentials](#2-configure-credential
 pin an exact revision and silence APM's "dependency unpinned" warning; without
 a pin, APM records the resolved commit in `apm.lock.yaml`. Releases up to
 `v0.7.0` predate the manifest, so use a commit sha until the next release.
-
-The Claude Code plugin/marketplace install (Option A) remains supported and
-unchanged — APM is an additional install route, declared in this repo's
-`apm.yml`.
 
 **Option C — from MCP Registry (one-click, server only, no skill)**
 
@@ -351,6 +372,41 @@ logs into all of them on startup with your shared credentials.
 
 ### 3. Register with your MCP client
 
+**Claude Desktop, Cowork (on your computer), Cursor, VS Code, Windsurf** — paste
+this into the client's MCP config:
+
+```json
+{
+  "mcpServers": {
+    "edupage": {
+      "command": "uvx",
+      "args": ["edupage-mcp-full"],
+      "env": {
+        "EDUPAGE_USERNAME": "your_username",
+        "EDUPAGE_PASSWORD": "your_password",
+        "EDUPAGE_SUBDOMAINS": "school1,school2"
+      }
+    }
+  }
+}
+```
+
+`EDUPAGE_SUBDOMAINS` is optional (omit it for a single school). `uvx`
+auto-provisions the package on first launch and must be on your `PATH`.
+
+| Client | Config file |
+| --- | --- |
+| Claude Desktop | `claude_desktop_config.json` (Settings → Developer → Edit Config) |
+| Cursor | `.cursor/mcp.json` |
+| VS Code | `.mcp.json` |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` |
+
+This local config does not apply to claude.ai chat or Claude Desktop chat — see
+[Which Claude app do I have?](#which-claude-app-do-i-have).
+
+Claude Code CLI alternative:
+`claude mcp add edupage -e EDUPAGE_USERNAME=your_username -e EDUPAGE_PASSWORD=your_password -- uvx edupage-mcp-full`
+
 **opencode** — add to `~/.config/opencode/opencode.json` (or `opencode.jsonc`):
 
 ```jsonc
@@ -373,11 +429,6 @@ logs into all of them on startup with your shared credentials.
 > Put credentials in your shell/environment (or a `.env`) and reference them with
 > `{env:VAR}`, or hardcode them under `env:` directly. `uvx` will auto-provision
 > the package the first time; it must be on your `PATH`.
-
-**Claude Desktop / Cursor** — use `claude_desktop_config.json` /
-`.mcp.json` with a `mcpServers` entry in the standard shape, pointing
-`command`/`args` at the venv python and the `edupage_mcp.py` path, plus an
-`env` block with your credentials.
 
 After editing client config, **restart the client** so the MCP server is loaded.
 
