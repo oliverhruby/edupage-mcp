@@ -112,18 +112,20 @@ def test_idempotent_reads():
     assert offenders == []
 
 
-def test_local_only_tools_are_closed_world():
-    """switch_to_* / clear_student_cache never leave the process."""
-    local = {"switch_to_student", "switch_to_parent", "clear_student_cache"}
-    for n in local:
-        assert TOOL_ANNOTATIONS[n]["openWorldHint"] is False, n
+def test_local_only_tool_is_closed_world():
+    """clear_student_cache is the only tool whose state change stays in-process."""
+    assert TOOL_ANNOTATIONS["clear_student_cache"]["openWorldHint"] is False
 
 
 def test_network_tools_are_open_world():
-    """Anything that talks to edupage.org must be openWorldHint=True."""
-    local = {"switch_to_student", "switch_to_parent", "clear_student_cache"}
+    """Anything that talks to edupage.org must be openWorldHint=True.
+
+    Since edupage-api 0.15.0, switch_to_student (child switching via
+    /login/switchchild + /user) and switch_to_parent (re-login) are also
+    network-backed, leaving only clear_student_cache local-only.
+    """
     offenders = [n for n, h in TOOL_ANNOTATIONS.items()
-                 if n not in local and not h["openWorldHint"]]
+                 if n != "clear_student_cache" and not h["openWorldHint"]]
     assert offenders == []
 
 

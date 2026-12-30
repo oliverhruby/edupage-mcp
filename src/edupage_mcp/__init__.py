@@ -565,9 +565,11 @@ TOOL_ANNOTATIONS = {
     "login": _WRITE_SAFE,
     "login_all": _WRITE_SAFE,
     "two_factor_finish": _WRITE_SAFE,
-    # Session routing is process-local and reversible by the paired switch.
-    "switch_to_student": _LOCAL_WRITE,
-    "switch_to_parent": _LOCAL_WRITE,
+    # Child switching / parent restore talk to edupage.org: 0.15.0 removed the
+    # old local-only switch_to_parent(), and switch_to_child() hits
+    # /login/switchchild + /user.
+    "switch_to_student": _WRITE_SAFE,
+    "switch_to_parent": _WRITE_SAFE,
     # Drops a cache that is rebuilt on the next lookup, not user data.
     "clear_student_cache": _LOCAL_WRITE,
     # --- read-only ---------------------------------------------------------
@@ -3077,7 +3079,12 @@ def switch_to_parent(subdomain: Optional[str] = None) -> dict:
           `EDUPAGE_PASSWORD` plus a configured subdomain.
     """
     def go():
-        sub = _resolve_subdomain(subdomain)
+        sub = _resolve_subdomain(subdomain) or _first_subdomain_from_env()
+        if not sub:
+            raise RuntimeError(
+                "No active subdomain and EDUPAGE_SUBDOMAINS is unset; call "
+                "`login` with a subdomain first."
+            )
         _require_client(sub)
         if not _relogin_subdomain(sub):
             raise RuntimeError(

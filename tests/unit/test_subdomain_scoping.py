@@ -317,3 +317,25 @@ def test_switch_to_parent_without_env_creds_gives_clear_error(monkeypatch):
     assert "EDUPAGE_USERNAME" in msg and "EDUPAGE_PASSWORD" in msg
     assert "0.15.0" in msg and "switch_to_parent" in msg
     assert m._clients["schoola"] is client  # old session untouched
+
+
+def test_switch_to_parent_before_any_login_gives_friendly_error(monkeypatch):
+    """With no active subdomain and no clients, switch_to_parent() must surface
+    the normal login-block message (or a clear subdomain error), not
+    `KeyError: None` from _require_client(None)."""
+    monkeypatch.setattr(m, "EDUPAGE_USERNAME", "")
+    monkeypatch.setattr(m, "EDUPAGE_PASSWORD", "")
+
+    _set_scope(monkeypatch, "schoola")
+    out = m.switch_to_parent()
+    assert out.get("isError") is True
+    msg = out["content"][0]["text"]
+    assert "Not logged in for subdomain 'schoola'" in msg
+    assert "KeyError" not in msg
+
+    _set_scope(monkeypatch, "")
+    out = m.switch_to_parent()
+    assert out.get("isError") is True
+    msg = out["content"][0]["text"]
+    assert "No active subdomain" in msg and "`login`" in msg
+    assert "KeyError" not in msg
